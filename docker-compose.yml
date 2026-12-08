@@ -1,0 +1,19 @@
+# One command, no credentials:  docker compose run --rm demo
+services:
+  mock:
+    build: .
+    command: ["guarded-api-mock", "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  demo:
+    build: .
+    command: ["guarded-api-demo", "--mock-url", "http://mock:8080"]
+    depends_on:
+      mock:
+        condition: service_healthy
