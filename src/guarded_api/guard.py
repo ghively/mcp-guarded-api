@@ -37,9 +37,10 @@ class Policy:
     # Most records this server may delete per hour, so a refused delete can't be
     # split into many small ones. None means "same as max_blast_radius".
     max_deletes_per_hour: int | None = None
-    # If true, a delete runs only when the host can ask the user directly (MCP
-    # elicitation). If false, a host without elicitation falls back to the token alone.
-    require_user_confirmation: bool = False
+    # If true (the default), a delete runs only when the host can ask the user directly (MCP
+    # elicitation). If false, a host without elicitation falls back to the token alone, so
+    # whoever holds the token can delete.
+    require_user_confirmation: bool = True
 
     @property
     def hourly_budget(self) -> int:
@@ -47,7 +48,9 @@ class Policy:
 
     @classmethod
     def from_env(cls) -> Policy:
-        """Read settings. A bad value stops the server rather than quietly dropping a protection."""
+        """Read settings. A bad value stops the server rather than quietly dropping a protection.
+
+        GUARD_PROTECTED_PROJECTS adds to the default protected project; it never replaces it."""
         protected = cls.protected_projects
         raw = os.environ.get("GUARD_PROTECTED_PROJECTS")
         if raw is not None:
@@ -57,10 +60,10 @@ class Policy:
                 raise ValueError(
                     f"GUARD_PROTECTED_PROJECTS must be comma-separated project IDs like PRJ-BILLING; got {raw!r}"
                 )
-            protected = frozenset(entries)
+            protected = protected | frozenset(entries)
         radius = _positive_int("GUARD_MAX_BLAST_RADIUS", cls.max_blast_radius)
         budget = _positive_int("GUARD_MAX_DELETES_PER_HOUR", radius)
-        strict = os.environ.get("GUARD_REQUIRE_USER_CONFIRMATION", "false").strip().lower()
+        strict = os.environ.get("GUARD_REQUIRE_USER_CONFIRMATION", "true").strip().lower()
         if strict not in ("true", "false", "1", "0"):
             raise ValueError(f"GUARD_REQUIRE_USER_CONFIRMATION must be true or false; got {strict!r}")
         return cls(

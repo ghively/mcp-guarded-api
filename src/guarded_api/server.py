@@ -283,6 +283,13 @@ def main() -> None:
     except ValueError as exc:
         audit("startup_refused", reason=str(exc))
         raise SystemExit(f"guarded-api: refusing to start: {exc}") from None
+    audit(
+        "policy_loaded",
+        protected_projects=sorted(policy.protected_projects),
+        max_blast_radius=policy.max_blast_radius,
+        max_deletes_per_hour=policy.hourly_budget,
+        require_user_confirmation=policy.require_user_confirmation,
+    )
     build_server(api, policy).run("stdio")
 
 

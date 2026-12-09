@@ -32,8 +32,18 @@ def test_policy_reads_environment(monkeypatch):
     monkeypatch.setenv("GUARD_PROTECTED_PROJECTS", "PRJ-WEB, PRJ-MOBILE")
     monkeypatch.setenv("GUARD_MAX_BLAST_RADIUS", "3")
     policy = Policy.from_env()
-    assert policy.protected_projects == {"PRJ-WEB", "PRJ-MOBILE"}
+    # Added to the default protected project, never replacing it.
+    assert policy.protected_projects == {"PRJ-BILLING", "PRJ-WEB", "PRJ-MOBILE"}
     assert policy.max_blast_radius == 3
+
+
+def test_defaults_protect_billing_and_require_the_user(monkeypatch):
+    for name in ("GUARD_PROTECTED_PROJECTS", "GUARD_REQUIRE_USER_CONFIRMATION"):
+        monkeypatch.delenv(name, raising=False)
+    policy = Policy.from_env()
+    assert policy.protected_projects == {"PRJ-BILLING"}
+    assert policy.require_user_confirmation is True
+    assert Policy().require_user_confirmation is True
 
 
 def test_token_works_once_and_carries_its_own_arguments():

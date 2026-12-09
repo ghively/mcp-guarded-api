@@ -27,7 +27,11 @@ guarded-api-demo
 
 # Option B: Docker
 docker compose run --rm demo
+docker compose down        # run --rm removes the demo container; this stops the mock one and the network
 ```
+
+The Docker demo publishes no port on your machine: the demo reaches the mock API over the compose
+network. To use the mock from an MCP host on your machine, run `guarded-api-mock` (see below).
 
 The demo starts the mock API, launches the MCP server as a subprocess over stdio (the same way
 Claude Desktop or any MCP host would), connects a real MCP client to it, and walks through safe
@@ -101,12 +105,14 @@ server -> re-checks policy, the deletion budget and that the tickets are the sam
 - **One write at a time.** Confirms and creates run one at a time inside the server, so two
   confirms can't both spend the same budget and a create can't slip in between the final check
   and the delete.
-- **When the host can't ask the user.** Not every host supports elicitation. Then the server
-  falls back to the token alone, says so in the result (`confirmed_by: agent_token_only`) and
-  logs `confirmed_without_user`. In that mode the server can't tell whether a person or the
-  agent made the confirm call; the host's prompt for `destructiveHint: true` tools
-  (`confirm_action` is the only one) is the only human check. Set
-  `GUARD_REQUIRE_USER_CONFIRMATION=true` to refuse deletes instead.
+- **When the host can't ask the user.** Not every host supports elicitation. By default
+  (`GUARD_REQUIRE_USER_CONFIRMATION=true`) the server then refuses the delete: nothing is deleted,
+  the result says why, and the audit log records `denied`. Set
+  `GUARD_REQUIRE_USER_CONFIRMATION=false` to allow the old fallback: the token alone confirms,
+  the result says `confirmed_by: agent_token_only`, and the log records `confirmed_without_user`.
+  In that mode the server can't tell whether a person or the agent made the confirm call; the
+  host's prompt for `destructiveHint: true` tools (`confirm_action` is the only one) is the only
+  human check, and whoever holds the token can delete.
 
 ## Tools
 
@@ -158,12 +164,15 @@ All optional. Defaults work out of the box.
 | Variable | Default | Meaning |
 |---|---|---|
 | `MOCK_API_URL` | `http://127.0.0.1:8080` | where the server finds the API |
-| `GUARD_PROTECTED_PROJECTS` | `PRJ-BILLING` | comma-separated projects that can never be deleted |
+| `GUARD_PROTECTED_PROJECTS` | `PRJ-BILLING` | comma-separated projects to protect **in addition to** `PRJ-BILLING`, which is always protected and cannot be removed by this setting |
 | `GUARD_MAX_BLAST_RADIUS` | `8` | most records one action may delete |
 | `GUARD_MAX_DELETES_PER_HOUR` | same as `GUARD_MAX_BLAST_RADIUS` | most records the server deletes per hour, across all calls |
-| `GUARD_REQUIRE_USER_CONFIRMATION` | `false` | `true`: refuse deletes when the host can't ask the user |
+| `GUARD_REQUIRE_USER_CONFIRMATION` | `true` | refuse deletes when the host can't ask the user; `false` lets the token alone confirm (logged as `confirmed_without_user`) |
 | `GUARD_AUDIT_LOG` | not set | also append the audit log to this file |
 | `MOCK_RATE_LIMIT` | `5` | mock API requests per second before it answers 429 |
+
+At startup the server writes a `policy_loaded` line to the audit log (stderr) with the protected
+projects and limits it is actually running with, so you can see the result of the merge.
 
 A setting the server can't read (a lowercase or misspelled project ID, a `;` separator, an
 empty list, a limit of 0) stops the server at startup instead of quietly dropping a protection.
@@ -178,14 +187,14 @@ src/guarded_api/
   guard.py          policy, one-time confirmation tokens, audit log
   server.py         the MCP server and its seven tools
   demo.py           the one-command walkthrough
-tests/              69 tests: policy, tokens, client retries, every tool end to end, the demo
+tests/              71 tests: policy, tokens, client retries, every tool end to end, the demo
 ```
 
 ## Tests
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 69 tests, about 30 seconds
+pytest -q          # 71 tests, about 30 seconds
 ruff check .
 ```
 

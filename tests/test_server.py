@@ -1,5 +1,6 @@
 """End-to-end tests through a real MCP client, with the server in-process."""
 
+import mcp_types as types
 import pytest
 from mcp import Client
 
@@ -26,9 +27,14 @@ def api(mock):
     return ApiClient(mock.url)
 
 
+async def approve(context, params):
+    """A host that can ask the user, and the user says yes."""
+    return types.ElicitResult(action="accept", content={"approve": True})
+
+
 @pytest.fixture
 async def client(api):
-    async with Client(build_server(api)) as c:
+    async with Client(build_server(api), elicitation_callback=approve) as c:
         yield c
 
 
@@ -147,7 +153,7 @@ async def test_policy_is_checked_again_at_confirm_time(client, api):
 async def test_expired_token_is_rejected(api):
     now = [0.0]
     store = ConfirmationStore(ttl_seconds=60, clock=lambda: now[0])
-    async with Client(build_server(api, Policy(), store)) as c:
+    async with Client(build_server(api, Policy(), store), elicitation_callback=approve) as c:
         _, ask = await call(c, "delete_ticket", {"ticket_id": "TCK-1001"})
         now[0] = 61
         ok, text = await call(c, "confirm_action", {"confirmation_token": ask["confirmation_token"]})
