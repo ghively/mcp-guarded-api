@@ -5,18 +5,22 @@ wait and send it again, even for a DELETE. The client waits as long as the
 Retry-After header says (capped), tries a bounded number of times, and then
 gives up with a clear error instead of hammering the service.
 Other failures are not retried: a 5xx after a write might mean the write
-happened, and a blind retry could do it twice.
+happened, and a blind retry could do it twice. An API that can't be reached, or
+that answers with something other than JSON, is an ApiError with status 0.
 """
 
 from __future__ import annotations
 
+import http.client
 import json
+import math
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 
@@ -31,11 +35,25 @@ class NotFound(ApiError):
     pass
 
 
+class Unreachable(ApiError):
+    """No usable answer: refused, timed out, cut off or not JSON. The request may still have been carried out."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(0, detail)
+
+
 class RateLimited(ApiError):
     def __init__(self, retry_after: float, attempts: int) -> None:
         super().__init__(429, f"still rate limited after {attempts} attempts; retry in {retry_after:.0f}s")
         self.retry_after = retry_after
         self.attempts = attempts
+
+
+def _error_text(err: urllib.error.HTTPError) -> str:
+    try:
+        return err.read().decode(errors="replace")
+    except (OSError, http.client.HTTPException):  # the status is known even if the body was cut off
+        return ""
 
 
 @dataclass
@@ -69,7 +87,7 @@ class ApiClient:
                 with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:  # noqa: S310 (fixed base URL)
                     return json.loads(resp.read() or b"null")
             except urllib.error.HTTPError as err:
-                detail = err.read().decode(errors="replace")
+                detail = _error_text(err)
                 if err.code == 429:
                     wait = self._retry_after(err.headers.get("Retry-After"))
                     if attempt == self.max_attempts:
@@ -82,12 +100,20 @@ class ApiClient:
                 if err.code == 404:
                     raise NotFound(404, detail) from None
                 raise ApiError(err.code, detail) from None
+            except (OSError, http.client.HTTPException, ValueError) as err:  # URLError and timeouts are OSErrors
+                raise Unreachable(f"{type(err).__name__}: {err}") from None
         raise AssertionError("unreachable")
 
     def _retry_after(self, header: str | None) -> float:
+        """Seconds to wait. The header holds either a number of seconds or an HTTP date."""
         try:
             wait = float(header) if header else 1.0
         except ValueError:
+            try:
+                wait = parsedate_to_datetime(header).timestamp() - time.time()
+            except (ValueError, OverflowError):
+                wait = 1.0
+        if math.isnan(wait):
             wait = 1.0
         return min(max(wait, 0.0), self.max_wait_seconds)
 
