@@ -1,6 +1,6 @@
 import pytest
 
-from guarded_api.guard import ConfirmationError, ConfirmationStore, Policy
+from guarded_api.guard import ConfirmationError, ConfirmationStore, DeletionBudget, Policy
 
 
 class FakeClock:
@@ -35,6 +35,21 @@ def test_policy_reads_environment(monkeypatch):
     # Added to the default protected project, never replacing it.
     assert policy.protected_projects == {"PRJ-BILLING", "PRJ-WEB", "PRJ-MOBILE"}
     assert policy.max_blast_radius == 3
+    assert policy.hourly_budget == 3  # follows the per-action limit unless set
+    monkeypatch.setenv("GUARD_MAX_DELETES_PER_HOUR", "20")
+    assert Policy.from_env().hourly_budget == 20
+
+
+def test_deletion_budget_frees_up_after_an_hour():
+    clock = FakeClock()
+    budget = DeletionBudget(limit=8, clock=clock)
+    budget.spend(5)
+    clock.now = 1800
+    budget.spend(3)
+    assert "per hour" in budget.check(1)
+    clock.now = 3601  # the first five are over an hour old, the other three are not
+    assert budget.check(5) is None
+    assert budget.check(6)
 
 
 def test_defaults_protect_billing_and_require_the_user(monkeypatch):

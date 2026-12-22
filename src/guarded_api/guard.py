@@ -101,7 +101,9 @@ def _positive_int(name: str, default: int) -> int:
 
 @dataclass
 class DeletionBudget:
-    """Records deleted in the last hour, across all calls in this server process."""
+    """Records deleted in the last hour, across all calls in this server process.
+
+    Each delete is counted before it is sent, and stays counted if its outcome is unknown."""
 
     limit: int
     window_seconds: float = 3600.0
@@ -117,14 +119,21 @@ class DeletionBudget:
         used = self.used()
         if used + records > self.limit:
             return (
-                f"This would delete {records} record(s); {used} were already deleted in the last hour, "
-                f"and the limit is {self.limit} per hour. Splitting a large delete into small ones "
+                f"This would delete {records} record(s); {used} were already deleted in the last hour "
+                f"(or may have been), and the limit is {self.limit} per hour. Splitting a large delete into small ones "
                 f"does not get around the per-action limit."
             )
         return None
 
-    def spend(self, records: int) -> None:
-        self._spent.append((self.clock(), records))
+    def spend(self, records: int) -> tuple[float, int]:
+        entry = (self.clock(), records)
+        self._spent.append(entry)
+        return entry
+
+    def refund(self, entry: tuple[float, int]) -> None:
+        """Give back a spend, only when the API said it did not process the request."""
+        if entry in self._spent:
+            self._spent.remove(entry)
 
 
 class ConfirmationError(Exception):
@@ -179,3 +188,12 @@ def audit(event: str, **fields: Any) -> None:
     if path:
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(line + "\n")
+
+
+def audit_after(event: str, **fields: Any) -> str | None:
+    """Log something that already happened. Returns a warning instead of raising if it can't be written."""
+    try:
+        audit(event, **fields)
+    except OSError as exc:
+        return f"This could not be written to the audit log ({type(exc).__name__})."
+    return None

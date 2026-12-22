@@ -146,7 +146,7 @@ async def test_policy_is_checked_again_at_confirm_time(client, api):
     for i in range(3):  # the project grows past the limit before anyone confirms
         api.create_ticket(f"Late ticket {i}", "PRJ-SANDBOX", "low")
     ok, data = await call(client, "confirm_action", {"confirmation_token": ask["confirmation_token"]})
-    assert ok and data["outcome"] == "denied"
+    assert ok and data["outcome"] == "denied" and "over the limit" in data["reason"]
     assert api.get_project("PRJ-SANDBOX")["ticket_count"] == 9
 
 
