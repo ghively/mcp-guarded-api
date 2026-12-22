@@ -221,8 +221,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Walk through safe and dangerous calls.")
     parser.add_argument(
         "--mock-url",
-        default=os.environ.get("MOCK_API_URL"),
-        help="use a mock API that is already running (default: start one)",
+        help="use a mock API that is already running, and reset its data first (default: start a new one)",
     )
     args = parser.parse_args()
     sys.exit(anyio.run(run_demo, args.mock_url))

@@ -29,8 +29,8 @@ from mcp.server.mcpserver.resolve import Elicit, Resolve
 from mcp_types import ToolAnnotations
 from pydantic import Field
 
-from .api_client import ApiClient, ApiError, NotFound, RateLimited
-from .guard import ConfirmationError, ConfirmationStore, DeletionBudget, PendingAction, Policy, audit
+from .api_client import ApiClient, ApiError, NotFound, RateLimited, Unreachable
+from .guard import ConfirmationError, ConfirmationStore, DeletionBudget, PendingAction, Policy, audit, audit_after
 from .models import (
     ConfirmationRequired,
     Denied,
@@ -60,6 +60,10 @@ only call confirm_action after the user agrees. Some deletions are refused by
 policy no matter what; do not try to work around a refusal."""
 
 
+class NotProcessed(ToolError):
+    """The API answered that it did not carry out the request."""
+
+
 class StrictMCPServer(MCPServer):
     """Refuses arguments a tool doesn't declare, instead of silently dropping them.
 
@@ -84,19 +88,41 @@ def build_server(api: ApiClient, policy: Policy | None = None, store: Confirmati
     write_lock = anyio.Lock()
     mcp = StrictMCPServer(name="guarded-service-desk", instructions=INSTRUCTIONS)
 
-    async def call(fn, *args):
+    async def call(fn, *args, write: bool = False):
         """Run a blocking API call off the event loop and turn API errors into tool errors."""
+        request = getattr(fn, "__name__", "?")
         try:
             return await anyio.to_thread.run_sync(fn, *args)
         except RateLimited as exc:
-            audit("rate_limited", detail=exc.detail)
-            raise ToolError(f"The service is rate limiting us ({exc.detail}). Try again shortly.") from None
+            audit_after("rate_limited", detail=exc.detail)
+            raise NotProcessed(f"The service is rate limiting us ({exc.detail}). Try again shortly.") from None
         except NotFound:
-            audit("not_found", request=getattr(fn, "__name__", "?"), args=args)
-            raise ToolError("Not found.") from None
+            audit_after("not_found", request=request, args=args)
+            raise NotProcessed("Not found.") from None
         except ApiError as exc:
-            audit("api_error", request=getattr(fn, "__name__", "?"), args=args, status=exc.status)
-            raise ToolError(f"The service returned an error ({exc.status}).") from None
+            unreachable = isinstance(exc, Unreachable)
+            detail = {"detail": exc.detail} if unreachable else {}
+            audit_after("api_error", request=request, args=args, status=exc.status, **detail)
+            text = "The service can't be reached." if unreachable else f"The service returned an error ({exc.status})."
+            if write and (unreachable or exc.status >= 500):
+                text += " The change may or may not have happened: check before trying again."
+            raise ToolError(text) from None
+
+    def log_first(**fields: Any) -> None:
+        """Log a write before it is sent. If that fails, nothing is sent."""
+        if audit_after("executing", **fields):
+            raise ToolError("The audit log can't be written, so nothing was changed.")
+
+    async def delete(fn, target: str, records: int, **fields: Any) -> dict[str, Any]:
+        """Log the delete, count it, then send it. The count stays unless the API said it did not process it."""
+        log_first(**fields)
+        spent = budget.spend(records)
+        try:
+            result = await call(fn, target, write=True)
+        except NotProcessed:
+            budget.refund(spent)
+            raise
+        return result if isinstance(result, dict) else {}
 
     async def project_tickets(project_id: str) -> list[str] | None:
         """The IDs of every ticket in a project, sorted; None if there are too many to list."""
@@ -167,8 +193,9 @@ def build_server(api: ApiClient, policy: Policy | None = None, store: Confirmati
     async def create_ticket(title: Title, project: ProjectId, priority: Priority = Priority.medium) -> Ticket:
         """Create a ticket in a project. Title: 3 to 120 plain characters."""
         async with write_lock:
-            data = await call(api.create_ticket, title, project, priority.value)
-        audit("ok", tool="create_ticket", ticket_id=data["id"], project=project)
+            log_first(tool="create_ticket", project=project)
+            data = await call(api.create_ticket, title, project, priority.value, write=True)
+        audit_after("ok", tool="create_ticket", ticket_id=data["id"], project=project)
         return Ticket.model_validate(data)
 
     # ---- destructive: ask first ---------------------------------------
@@ -228,14 +255,19 @@ def build_server(api: ApiClient, policy: Policy | None = None, store: Confirmati
             audit("denied", tool="confirm_action", action=pending.action, reason=reason)
             return Denied(action=f"{pending.action} {target}", reason=reason)
 
+        fields = {
+            "tool": "confirm_action",
+            "action": pending.action,
+            "params": pending.params,
+            "confirmed_by": confirmed_by,
+        }
         # Check again: the world may have changed since the token was issued.
         async with write_lock:
             if pending.action == "delete_ticket":
                 tid = pending.params["ticket_id"]
                 if reason := policy.check_delete_ticket(await call(api.get_ticket, tid)) or budget.check(1):
                     return deny(tid, reason)
-                result = await call(api.delete_ticket, tid)
-                budget.spend(1)
+                result = await delete(api.delete_ticket, tid, 1, **fields)
             elif pending.action == "delete_project":
                 pid = pending.params["project_id"]
                 project = await call(api.get_project, pid)
@@ -251,12 +283,14 @@ def build_server(api: ApiClient, policy: Policy | None = None, store: Confirmati
                     )
                 if reason := budget.check(len(ids) + 1):
                     return deny(pid, reason)
-                result = await call(api.delete_project, pid)
-                budget.spend(int(result.get("tickets_deleted", len(ids))) + 1)
+                result = await delete(api.delete_project, pid, len(ids) + 1, **fields)
+                more = result.get("tickets_deleted", 0)
+                if isinstance(more, int) and more > len(ids):  # another API client added tickets just before
+                    budget.spend(more - len(ids))
             else:  # pragma: no cover - the store only ever holds the two actions above
                 raise ToolError("Unknown action.")
-        audit("done", tool="confirm_action", action=pending.action, params=pending.params, confirmed_by=confirmed_by)
-        return Done(action=pending.action, result=result, confirmed_by=confirmed_by)
+        warning = audit_after("done", **fields)
+        return Done(action=pending.action, result=result, confirmed_by=confirmed_by, warning=warning)
 
     return mcp
 
@@ -272,24 +306,24 @@ def _ask(action: str, summary: str, token: str, ttl: int) -> ConfirmationRequire
 
 
 def main() -> None:
-    api = ApiClient(
-        os.environ.get("MOCK_API_URL", "http://127.0.0.1:8080"),
-        on_retry=lambda method, path, wait, attempt: audit(
-            "rate_limit_retry", request=f"{method} {path}", wait_seconds=wait, attempt=attempt
-        ),
-    )
     try:
+        api = ApiClient(
+            os.environ.get("MOCK_API_URL", "http://127.0.0.1:8080"),
+            on_retry=lambda method, path, wait, attempt: audit_after(
+                "rate_limit_retry", request=f"{method} {path}", wait_seconds=wait, attempt=attempt
+            ),
+        )
         policy = Policy.from_env()
-    except ValueError as exc:
-        audit("startup_refused", reason=str(exc))
+        audit(
+            "policy_loaded",
+            protected_projects=sorted(policy.protected_projects),
+            max_blast_radius=policy.max_blast_radius,
+            max_deletes_per_hour=policy.hourly_budget,
+            require_user_confirmation=policy.require_user_confirmation,
+        )
+    except (ValueError, OSError) as exc:
+        audit_after("startup_refused", reason=str(exc))
         raise SystemExit(f"guarded-api: refusing to start: {exc}") from None
-    audit(
-        "policy_loaded",
-        protected_projects=sorted(policy.protected_projects),
-        max_blast_radius=policy.max_blast_radius,
-        max_deletes_per_hour=policy.hourly_budget,
-        require_user_confirmation=policy.require_user_confirmation,
-    )
     build_server(api, policy).run("stdio")
 
 

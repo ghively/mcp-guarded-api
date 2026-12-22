@@ -17,6 +17,9 @@ Limits of the guard rails themselves:
   and invisible characters are refused, but plain words that try to mislead are not.
 - **The deletion budget is per server process.** Restarting the server resets it, and two server
   processes each have their own.
+- **An unclear answer is not resolved.** After a 5xx or a timeout the server reports that the write
+  may or may not have happened and does not look for itself. The records stay counted against the
+  hourly limit, even if the delete never ran.
 - **Other API clients can still race.** The server serializes its own writes, but someone else
   using the API directly could add a ticket between the final check and the delete. Closing that
   needs a conditional delete in the API itself (for example, delete only if the project's

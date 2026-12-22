@@ -9,7 +9,7 @@ description = "An MCP server that lets agents use an enterprise-style API safely
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
-dependencies = ["mcp>=2.3,<3"]
+dependencies = ["mcp>=2.3,<3", "mcp-types>=2.3,<3", "anyio>=4.9", "pydantic>=2.12"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]

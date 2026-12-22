@@ -93,6 +93,7 @@ class Done(BaseModel):
     # "user": the host asked the user directly and they said yes (MCP elicitation).
     # "agent_token_only": the host can't ask the user, so only the agent's own call confirmed it.
     confirmed_by: Literal["user", "agent_token_only"]
+    warning: str | None = None  # set if the delete ran but the audit log could not be written afterwards
 
 
 class UserApproval(BaseModel):

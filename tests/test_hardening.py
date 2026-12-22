@@ -40,7 +40,7 @@ def answering(action, approve=True, seen=None):
     return callback
 
 
-# ---- M1: a yes covers exactly the records that were shown ----------------
+# ---- a yes covers exactly the records that were shown --------------------
 async def test_confirm_refused_if_the_project_gained_a_ticket(api):
     async with Client(build_server(api), elicitation_callback=answering("accept")) as c:
         _, ask = await call(c, "delete_project", {"project_id": "PRJ-SANDBOX"})
@@ -53,7 +53,7 @@ async def test_confirm_refused_if_the_project_gained_a_ticket(api):
     assert api.get_project("PRJ-SANDBOX")["ticket_count"] == 7
 
 
-# ---- S3: the limit can't be dodged by splitting a delete -----------------
+# ---- the limit can't be dodged by splitting a delete -----------------
 async def test_split_deletes_hit_the_deletion_budget(api):
     web = [t["id"] for t in api.list_tickets(None, "PRJ-WEB", 50)["items"]]
     assert len(web) == 9
@@ -91,7 +91,7 @@ async def test_parallel_confirms_cannot_overspend_the_budget(api):
     assert api.get_project("PRJ-WEB")["ticket_count"] == 1
 
 
-# ---- S4: the host asks the user when it can ------------------------------
+# ---- the host asks the user when it can ------------------------------
 async def test_user_declining_stops_the_delete(api):
     async with Client(build_server(api), elicitation_callback=answering("decline")) as c:
         _, ask = await call(c, "delete_ticket", {"ticket_id": "TCK-1001"})
@@ -155,7 +155,7 @@ async def test_without_elicitation_it_refuses_by_default_and_says_so_when_relaxe
     assert "confirmed_without_user" in [json.loads(line)["event"] for line in log.read_text().splitlines()]
 
 
-# ---- S5: bad settings stop the server instead of dropping a protection ---
+# ---- bad settings stop the server instead of dropping a protection ---
 @pytest.mark.parametrize(
     "name,value",
     [
@@ -179,7 +179,7 @@ def test_require_user_confirmation_setting(monkeypatch):
     assert Policy.from_env().require_user_confirmation is True
 
 
-# ---- S6 and minor: text and IDs ------------------------------------------
+# ---- text and IDs ------------------------------------------
 @pytest.mark.parametrize(
     "args",
     [
