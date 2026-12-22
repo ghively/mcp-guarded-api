@@ -78,10 +78,10 @@ lives in the MCP server, which is the layer an agent actually talks to.
 |---|---|---|
 | Typed operations | Seven tools with typed arguments and typed results. MCP tool annotations mark reads as read-only. `confirm_action`, the one tool that actually deletes, is marked destructive; `delete_ticket` and `delete_project` only issue a token, so they are not. | `server.py`, `models.py` |
 | Input checks | IDs must match the service's format (`TCK-1234`, `PRJ-WEB`), titles are 3 to 120 plain characters with no newlines or HTML, enums only take known values, `limit` is 1 to 50, unknown arguments are refused. The rules are published in each tool's JSON schema, so the agent sees them before it calls. A bad call never reaches the API. | `models.py` |
-| Rate limits | When the API answers `429`, the client waits as long as `Retry-After` says (capped at 5 s), tries up to 4 times, then returns a clear "service is busy" error instead of hammering the API. Only 429 is retried: a failed write might have happened, and a blind retry could do it twice. | `api_client.py` |
-| Confirmation | `delete_ticket` and `delete_project` never delete on the first call. They return a plain summary and a one-time token. Only `confirm_action` with that token does the work. Tokens expire after 2 minutes, work once, and carry their own arguments, so a token for one ticket can't be pointed at another. | `guard.py`, `server.py` |
+| Rate limits | When the API answers `429`, the client waits as long as `Retry-After` says (capped at 5 s), tries up to 4 times, then returns a clear "service is busy" error instead of hammering the API. Only 429 is retried: a failed write might have happened, and a blind retry could do it twice. If a write gets no clear answer (a 5xx, a timeout, no connection), the agent is told it may or may not have happened. | `api_client.py` |
+| Confirmation | `delete_ticket` and `delete_project` never delete on the first call. They return a plain summary and a one-time token. Only `confirm_action` with that token does the work. Tokens expire after 2 minutes (the time the user takes to answer counts), work once, and carry their own arguments, so a token for one ticket can't be pointed at another. | `guard.py`, `server.py` |
 | Policy | Some actions are refused outright, confirmed or not: deleting a protected project (or a ticket in one), and any single action that would remove more than 8 records. Policy is checked again at confirm time, because the data may have changed since the token was issued. | `guard.py` |
-| Audit log | Every decision the server itself makes (allowed, unknown arguments rejected, waiting for confirmation, denied, rate-limit retry) is written as a JSON line to stderr, and to a file if `GUARD_AUDIT_LOG` is set. A call with a badly formatted argument is refused by the MCP library's schema check before the server's code runs, so it is not in the log. | `guard.py` |
+| Audit log | Every decision the server itself makes (allowed, unknown arguments rejected, waiting for confirmation, denied, rate-limit retry, API error) is written as a JSON line to stderr, and to a file if `GUARD_AUDIT_LOG` is set. A call with a badly formatted argument is refused by the MCP library's schema check before the server's code runs, so it is not in the log. A create or delete is logged as `executing` before it is sent; if that line can't be written, nothing is sent. If only the line after a delete fails, the result still says `done`, with a `warning`. | `guard.py` |
 
 ### How confirmation works
 
@@ -101,7 +101,8 @@ server -> re-checks policy, the deletion budget and that the tickets are the sam
   the user sees the new summary.
 - **The limit can't be split.** Besides the per-action limit, the server deletes at most
   `GUARD_MAX_DELETES_PER_HOUR` records per hour (default: the same 8), so a refused project
-  delete can't be done one ticket at a time.
+  delete can't be done one ticket at a time. A delete is counted before it is sent and stays
+  counted unless the API answers 404 or 429, so one that may have happened still uses up the limit.
 - **One write at a time.** Confirms and creates run one at a time inside the server, so two
   confirms can't both spend the same budget and a create can't slip in between the final check
   and the delete.
@@ -175,7 +176,7 @@ At startup the server writes a `policy_loaded` line to the audit log (stderr) wi
 projects and limits it is actually running with, so you can see the result of the merge.
 
 A setting the server can't read (a lowercase or misspelled project ID, a `;` separator, an
-empty list, a limit of 0) stops the server at startup instead of quietly dropping a protection.
+empty list, a limit of 0, an audit log path it can't write) stops the server at startup instead of quietly dropping a protection.
 
 ## Layout
 
@@ -187,14 +188,14 @@ src/guarded_api/
   guard.py          policy, one-time confirmation tokens, audit log
   server.py         the MCP server and its seven tools
   demo.py           the one-command walkthrough
-tests/              71 tests: policy, tokens, client retries, every tool end to end, the demo
+tests/              99 tests: policy, tokens, client retries, every tool end to end, failures halfway, the demo
 ```
 
 ## Tests
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 71 tests, about 30 seconds
+pytest -q          # 99 tests, under a minute
 ruff check .
 ```
 
