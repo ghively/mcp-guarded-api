@@ -9,7 +9,7 @@ import mcp_types as types
 import pytest
 from mcp import Client
 
-from guarded_api import server
+from guarded_api import demo, server
 from guarded_api.api_client import ApiClient
 from guarded_api.guard import Policy
 from guarded_api.server import build_server
@@ -265,3 +265,19 @@ def test_a_bad_log_path_or_url_refuses_to_start(monkeypatch, name, value):
     monkeypatch.setattr(server, "build_server", lambda *a: pytest.fail("the server started"))
     with pytest.raises(SystemExit, match="refusing to start"):
         server.main()
+
+
+@pytest.mark.parametrize("args,expected", [([], None), (["--mock-url", "http://other"], "http://other")])
+def test_demo_resets_another_mock_only_when_told_to(monkeypatch, args, expected):
+    used = []
+
+    async def run_demo(mock_url):
+        used.append(mock_url)
+        return 0
+
+    monkeypatch.setattr(demo, "run_demo", run_demo)
+    monkeypatch.setenv("MOCK_API_URL", "http://in-use")
+    monkeypatch.setattr("sys.argv", ["guarded-api-demo", *args])
+    with pytest.raises(SystemExit) as info:
+        demo.main()
+    assert info.value.code == 0 and used == [expected]
